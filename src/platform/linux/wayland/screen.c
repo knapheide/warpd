@@ -85,6 +85,13 @@ static void discover_pointer_location()
 	for (i = 0; i < nr_screens; i++) {
 		struct screen *scr = &screens[i];
 		scr->overlay = create_surface(scr, 0, 0, scr->w, scr->h, 0);
+
+		/*
+		 * This surface needs pointer input to discover the pointer
+		 * position. Restore the default (infinite) input region; it
+		 * takes effect with the commit in the configure handler.
+		 */
+		wl_surface_set_input_region(surface_get_wl_surface(scr->overlay), NULL);
 	}
 
 	wl_display_flush(wl.dpy);

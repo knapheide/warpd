@@ -104,6 +104,17 @@ struct surface *create_surface(struct screen *scr, int x, int y, int w, int h, i
 
 	sfc->configured = 0;
 
+	/*
+	 * warpd's surfaces are purely visual and must not receive pointer
+	 * input. Otherwise the pointer can briefly land on one of them (e.g.
+	 * the previous cursor box between a move and the following redraw),
+	 * which produces spurious leave/enter events for the window under the
+	 * pointer and disrupts drag-and-drop sessions (e.g. browser tabs).
+	 */
+	struct wl_region *region = wl_compositor_create_region(wl.compositor);
+	wl_surface_set_input_region(sfc->wl_surface, region);
+	wl_region_destroy(region);
+
 	if (capture_input) {
 		zwlr_layer_surface_v1_set_keyboard_interactivity(sfc->wl_layer_surface,
 								  ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE);
