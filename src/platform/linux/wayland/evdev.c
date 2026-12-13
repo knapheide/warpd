@@ -1,0 +1,86 @@
+/*
+ * warpd - A modal keyboard-driven pointing system.
+ *
+ * Minimal evdev keyboard reader, kept separate from the rest of the wayland
+ * code because <linux/input.h> defines a struct input_event which clashes
+ * with warpd's own.
+ */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/ioctl.h>
+#include <linux/input.h>
+
+#include "evdev.h"
+
+#define test_bit(bit, array) ((array)[(bit) / 8] & (1 << ((bit) % 8)))
+
+static int is_keyboard(int fd)
+{
+	uint8_t evbits[(EV_MAX + 7) / 8] = {0};
+	uint8_t keybits[(KEY_MAX + 7) / 8] = {0};
+
+	if (ioctl(fd, EVIOCGBIT(0, sizeof evbits), evbits) < 0 ||
+	    !test_bit(EV_KEY, evbits))
+		return 0;
+
+	if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keybits), keybits) < 0)
+		return 0;
+
+	return test_bit(KEY_A, keybits) && test_bit(KEY_ESC, keybits);
+}
+
+size_t evdev_open_keyboards(int *fds, size_t max, int *nr_denied)
+{
+	size_t n = 0;
+	DIR *dir;
+	struct dirent *ent;
+
+	*nr_denied = 0;
+
+	if (!(dir = opendir("/dev/input")))
+		return 0;
+
+	while ((ent = readdir(dir)) && n < max) {
+		char path[300];
+		int fd;
+
+		if (strncmp(ent->d_name, "event", 5))
+			continue;
+
+		snprintf(path, sizeof path, "/dev/input/%s", ent->d_name);
+		fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+		if (fd < 0) {
+			if (errno == EACCES || errno == EPERM)
+				(*nr_denied)++;
+			continue;
+		}
+
+		if (is_keyboard(fd))
+			fds[n++] = fd;
+		else
+			close(fd);
+	}
+
+	closedir(dir);
+	return n;
+}
+
+void evdev_read_keys(int fd, void (*cb)(uint8_t code, uint8_t pressed))
+{
+	struct input_event ev[64];
+	ssize_t n;
+	size_t i;
+
+	while ((n = read(fd, ev, sizeof ev)) > 0) {
+		for (i = 0; i < (size_t)n / sizeof ev[0]; i++) {
+			/* Skip autorepeat: wayland clients don't receive it either. */
+			if (ev[i].type == EV_KEY && ev[i].code < 256 && ev[i].value != 2)
+				cb(ev[i].code, ev[i].value);
+		}
+	}
+}

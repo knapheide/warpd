@@ -121,7 +121,13 @@ void way_mouse_down(int btn)
 	assert(btn < (int)(sizeof btn_state / sizeof btn_state[0]));
 	btn_state[btn-1] = 1;
 	normalize_btn(btn);
+
+	/* See the evdev fallback in input.c. */
+	way_evdev_start();
+
 	zwlr_virtual_pointer_v1_button(wl.ptr, 0, btn, 1);
+	zwlr_virtual_pointer_v1_frame(wl.ptr);
+	wl_display_flush(wl.dpy);
 }
 
 void way_mouse_up(int btn)
@@ -130,6 +136,11 @@ void way_mouse_up(int btn)
 	btn_state[btn-1] = 0;
 	normalize_btn(btn);
 	zwlr_virtual_pointer_v1_button(wl.ptr, 0, btn, 0);
+	zwlr_virtual_pointer_v1_frame(wl.ptr);
+	wl_display_flush(wl.dpy);
+
+	if (!btn_state[0] && !btn_state[1] && !btn_state[2])
+		way_evdev_stop();
 }
 
 void way_mouse_click(int btn)
