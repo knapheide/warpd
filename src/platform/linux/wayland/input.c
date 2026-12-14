@@ -51,13 +51,20 @@ static void update_mods(uint8_t code, uint8_t pressed)
 	}
 }
 
-static void queue_key(uint8_t code, uint8_t pressed)
+static uint32_t input_queue_time[32];
+
+/* Timestamp of the last wayland key event handed out by way_input_next_event(). */
+static uint32_t last_event_time;
+static int last_event_time_valid;
+
+static void queue_key(uint8_t code, uint8_t pressed, uint32_t time)
 {
 	struct input_event *ev;
 
 	if (input_queue_sz >= sizeof input_queue / sizeof input_queue[0])
 		return;
 
+	input_queue_time[input_queue_sz] = time;
 	ev = &input_queue[input_queue_sz++];
 
 	update_mods(code, pressed);
@@ -83,13 +90,25 @@ static void queue_key(uint8_t code, uint8_t pressed)
  * codes, so events can be used as they are. The devices are not grabbed
  * (warpd's surface has keyboard focus anyway). This requires read access to
  * /dev/input/event* (usually membership in the 'input' group).
+ *
+ * The devices are opened when an interactive mode starts rather than when the
+ * button is pressed, since opening them can take a while and keys pressed in
+ * the meantime would be lost. They aren't read while idle;
+ * when a button is pressed, events up to the wayland key event which
+ * triggered it are discarded, by timestamp, and everything after it is taken
+ * from evdev instead.
  */
 
 #define MAX_EVDEV_DEVICES 32
 
 static int evdev_fds[MAX_EVDEV_DEVICES];
 static size_t nr_evdev_fds;
+static int evdev_nr_denied;
+static int evdev_initialized;
+
+static int evdev_active;
 static int evdev_stop_pending;
+static uint32_t evdev_cutoff;
 
 /*
  * Keys currently held according to evdev. When the button is released we
@@ -100,70 +119,109 @@ static int evdev_stop_pending;
 static uint8_t evdev_down[256];
 static int nr_evdev_down;
 
-static void evdev_close()
+static uint32_t now_ms()
 {
-	size_t i;
+	struct timespec ts;
 
-	for (i = 0; i < nr_evdev_fds; i++)
-		close(evdev_fds[i]);
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
 
-	nr_evdev_fds = 0;
-	nr_evdev_down = 0;
+static void init_evdev()
+{
+	if (evdev_initialized)
+		return;
+
+	nr_evdev_fds = evdev_open_keyboards(evdev_fds, MAX_EVDEV_DEVICES, &evdev_nr_denied);
+	evdev_initialized = 1;
+}
+
+static void evdev_deactivate()
+{
+	evdev_active = 0;
 	evdev_stop_pending = 0;
+	nr_evdev_down = 0;
 	memset(evdev_down, 0, sizeof evdev_down);
 }
 
-static void queue_evdev_key(uint8_t code, uint8_t pressed)
+static void queue_evdev_key(uint8_t code, uint8_t pressed, uint32_t time)
 {
+	/* Already seen over wayland (or from before the button was pressed). */
+	if ((int32_t)(time - evdev_cutoff) <= 0)
+		return;
+
 	if (pressed && !evdev_down[code])
 		nr_evdev_down++;
 	else if (!pressed && evdev_down[code])
 		nr_evdev_down--;
 
 	evdev_down[code] = pressed;
-	queue_key(code, pressed);
+	queue_key(code, pressed, time);
 }
 
 static void evdev_read_all()
 {
 	size_t i;
 
+	if (!evdev_active)
+		return;
+
 	for (i = 0; i < nr_evdev_fds; i++)
 		evdev_read_keys(evdev_fds[i], queue_evdev_key);
 
 	if (evdev_stop_pending && !nr_evdev_down)
-		evdev_close();
+		evdev_deactivate();
 }
 
 void way_evdev_start()
 {
 	static int warned = 0;
-	int nr_denied;
+	uint32_t now = now_ms();
 
-	if (nr_evdev_fds) {
+	if (evdev_active) {
 		evdev_stop_pending = 0;
 		return;
 	}
 
-	nr_evdev_fds = evdev_open_keyboards(evdev_fds, MAX_EVDEV_DEVICES, &nr_denied);
+	init_evdev();
 
-	if (!nr_evdev_fds && !warned) {
-		fprintf(stderr,
-			"wayland: could not open a keyboard in /dev/input%s, "
-			"keys may be lost while a drag (e.g. of a browser tab) is in progress\n",
-			nr_denied ? " (permission denied, consider adding yourself to the 'input' group)" : "");
-		warned = 1;
+	if (!nr_evdev_fds) {
+		if (!warned) {
+			fprintf(stderr,
+				"wayland: could not open a keyboard in /dev/input%s, "
+				"keys may be lost while a drag (e.g. of a browser tab) is in progress\n",
+				evdev_nr_denied ? " (permission denied, consider adding yourself to the 'input' group)" : "");
+			warned = 1;
+		}
+		return;
 	}
+
+	/*
+	 * Take everything after the key which triggered the button press from
+	 * evdev. Fall back to the current time if there is no such key or its
+	 * timestamp isn't comparable (e.g. a virtual keyboard).
+	 */
+	if (last_event_time_valid && (uint32_t)(now - last_event_time) < 5000)
+		evdev_cutoff = last_event_time;
+	else
+		evdev_cutoff = now;
+
+	/* Anything still queued happened after the cutoff, evdev has it too. */
+	input_queue_sz = 0;
+
+	evdev_active = 1;
+	evdev_read_all();
 }
 
 void way_evdev_stop()
 {
-	if (!nr_evdev_fds)
+	if (!evdev_active)
 		return;
 
 	evdev_stop_pending = 1;
 	evdev_read_all();
 }
+
 
 static void handle_key(void *data,
 		       struct wl_keyboard *wl_keyboard,
@@ -171,10 +229,10 @@ static void handle_key(void *data,
 		       uint32_t time, uint32_t code, uint32_t state)
 {
 	/* Keys are being read from evdev (see above). */
-	if (nr_evdev_fds)
+	if (evdev_active)
 		return;
 
-	queue_key(code, state);
+	queue_key(code, state, time);
 }
 
 static void handle_keymap(void *data,
@@ -256,12 +314,15 @@ static struct surface *input_surface = NULL;
  */
 void way_input_grab_keyboard()
 {
+	/* Before input is grabbed, see the evdev fallback above. */
+	init_evdev();
+
 	input_surface = create_surface(&screens[0], -1, -1, 1, 1, 1);
 
 	wl_display_flush(wl.dpy);
 	input_grabbed = 0;
 
-	if (!nr_evdev_fds) {
+	if (!evdev_active) {
 		while (!input_grabbed)
 			wl_display_dispatch(wl.dpy);
 		return;
@@ -298,7 +359,7 @@ void way_input_ungrab_keyboard()
 	destroy_surface(input_surface);
 
 	/* See way_input_grab_keyboard(), focus may never have arrived. */
-	while (!input_grabbed && !nr_evdev_fds)
+	while (!input_grabbed && !evdev_active)
 		wl_display_dispatch(wl.dpy);
 
 	input_surface = NULL;
@@ -323,14 +384,17 @@ struct input_event *way_input_next_event(int timeout)
 		if (input_queue_sz) {
 			input_queue_sz--;
 			ev = input_queue[0];
+			last_event_time = input_queue_time[0];
+			last_event_time_valid = !evdev_active;
 			memcpy(input_queue, input_queue+1, sizeof(struct input_event)*input_queue_sz);
+			memmove(input_queue_time, input_queue_time+1, sizeof(input_queue_time[0])*input_queue_sz);
 
 			return &ev;
 		}
 
 		pfds[0].fd = wl_display_get_fd(wl.dpy);
 		pfds[0].events = POLLIN;
-		for (i = 0; i < nr_evdev_fds; i++) {
+		for (i = 0; evdev_active && i < nr_evdev_fds; i++) {
 			pfds[nfds].fd = evdev_fds[i];
 			pfds[nfds].events = POLLIN;
 			nfds++;
@@ -340,15 +404,15 @@ struct input_event *way_input_next_event(int timeout)
 			return NULL;
 
 		/* Drop devices which have gone away (e.g. unplugged keyboards). */
-		for (i = nr_evdev_fds; i > 0; i--) {
+		for (i = nfds - 1; i > 0; i--) {
 			if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
 				close(evdev_fds[i-1]);
 				evdev_fds[i-1] = evdev_fds[--nr_evdev_fds];
 			}
 		}
 
-		if (!nr_evdev_fds && (nr_evdev_down || evdev_stop_pending))
-			evdev_close();
+		if (evdev_active && !nr_evdev_fds)
+			evdev_deactivate();
 
 		if (pfds[0].revents & POLLIN)
 			wl_display_dispatch(wl.dpy);

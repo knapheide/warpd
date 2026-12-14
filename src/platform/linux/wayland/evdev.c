@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 #include <sys/ioctl.h>
 #include <linux/input.h>
 
@@ -60,17 +61,31 @@ size_t evdev_open_keyboards(int *fds, size_t max, int *nr_denied)
 			continue;
 		}
 
-		if (is_keyboard(fd))
+		if (is_keyboard(fd)) {
+			/*
+			 * Use the clock wayland key timestamps are based on
+			 * (libinput uses CLOCK_MONOTONIC), so the two can be
+			 * compared.
+			 */
+			int clk = CLOCK_MONOTONIC;
+			ioctl(fd, EVIOCSCLOCKID, &clk);
+
 			fds[n++] = fd;
-		else
+		} else {
 			close(fd);
+		}
 	}
 
 	closedir(dir);
 	return n;
 }
 
-void evdev_read_keys(int fd, void (*cb)(uint8_t code, uint8_t pressed))
+#ifndef input_event_sec
+#define input_event_sec time.tv_sec
+#define input_event_usec time.tv_usec
+#endif
+
+void evdev_read_keys(int fd, void (*cb)(uint8_t code, uint8_t pressed, uint32_t time))
 {
 	struct input_event ev[64];
 	ssize_t n;
@@ -80,7 +95,9 @@ void evdev_read_keys(int fd, void (*cb)(uint8_t code, uint8_t pressed))
 		for (i = 0; i < (size_t)n / sizeof ev[0]; i++) {
 			/* Skip autorepeat: wayland clients don't receive it either. */
 			if (ev[i].type == EV_KEY && ev[i].code < 256 && ev[i].value != 2)
-				cb(ev[i].code, ev[i].value);
+				cb(ev[i].code, ev[i].value,
+				   (uint32_t)(ev[i].input_event_sec * 1000 +
+					      ev[i].input_event_usec / 1000));
 		}
 	}
 }
