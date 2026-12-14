@@ -56,7 +56,12 @@ struct input_event *normal_mode(struct input_event *start_ev, int oneshot)
 	screen_t scr;
 	int sh, sw;
 	int mx, my;
-	int dragging = 0;
+	/*
+	 * Persist across calls, so that leaving normal mode (e.g. for hint or
+	 * grid mode) during a drag doesn't make the next drag key press the
+	 * button again instead of releasing it.
+	 */
+	static int dragging = 0;
 	int show_cursor = !system_cursor;
 
 	int n = sscanf(blink_interval, "%d %d", &on_time, &off_time);
@@ -196,6 +201,7 @@ struct input_event *normal_mode(struct input_event *start_ev, int oneshot)
 			else
 				platform->mouse_up(config_get_int("drag_button"));
 		} else if (config_input_match(ev, "copy_and_exit")) {
+			dragging = 0;
 			platform->mouse_up(config_get_int("drag_button"));
 			platform->copy_selection();
 			ev = NULL;

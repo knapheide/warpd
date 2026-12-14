@@ -119,6 +119,16 @@ void way_mouse_move(struct screen *scr, int x, int y)
 void way_mouse_down(int btn)
 {
 	assert(btn < (int)(sizeof btn_state / sizeof btn_state[0]));
+
+	/*
+	 * Compositors count presses: pressing a button which is already down
+	 * and releasing it once leaves it pressed as far as the compositor is
+	 * concerned (in sway, no click reaches any window anymore, even after
+	 * warpd has exited).
+	 */
+	if (btn_state[btn-1])
+		return;
+
 	btn_state[btn-1] = 1;
 	normalize_btn(btn);
 
@@ -133,6 +143,11 @@ void way_mouse_down(int btn)
 void way_mouse_up(int btn)
 {
 	assert(btn < (int)(sizeof btn_state / sizeof btn_state[0]));
+
+	/* See way_mouse_down(). */
+	if (!btn_state[btn-1])
+		return;
+
 	btn_state[btn-1] = 0;
 	normalize_btn(btn);
 	zwlr_virtual_pointer_v1_button(wl.ptr, 0, btn, 0);
