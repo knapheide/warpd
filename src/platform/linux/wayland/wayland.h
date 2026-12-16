@@ -126,5 +126,7 @@ void way_copy_selection();
 void way_commit();
 void way_init();
 void init_input();
+void way_evdev_start();
+void way_evdev_stop();
 
 #endif

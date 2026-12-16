@@ -335,6 +335,12 @@ disabled) that causes interference.
 - Cursor hiding doesn't work.
 - Running as a daemon doesn't work (can't listen for hotkeys).
 - UI elements (e.g input fields) which require focus can't be selected.
+- When warpd holds a mouse button down (drag mode) and the application starts a
+drag-and-drop operation (e.g. dragging a tab in a browser), the compositor
+stops delivering keys to warpd until the drag ends. warpd therefore reads keys
+directly from /dev/input while a button is held. This requires read access to
+the keyboard device (usually membership in the 'input' group); without it the
+drag cannot be ended from the keyboard.
 
 # AUTHORS
 

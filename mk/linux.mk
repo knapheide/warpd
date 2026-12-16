@@ -5,6 +5,7 @@ ifndef DISABLE_WAYLAND
 		-lxkbcommon\
 		-lcairo\
 		-lrt\
+		-pthread\
 		-DWARPD_WAYLAND=1
 
 	CFILES+=$(shell find src/platform/linux/wayland/ -name '*.c')
