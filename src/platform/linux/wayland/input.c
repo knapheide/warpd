@@ -4,6 +4,7 @@
  * © 2019 Raheman Vaiya (see also: LICENSE).
  */
 #include <time.h>
+#include <pthread.h>
 #include "wayland.h"
 #include "evdev.h"
 
@@ -91,20 +92,26 @@ static void queue_key(uint8_t code, uint8_t pressed, uint32_t time)
  * (warpd's surface has keyboard focus anyway). This requires read access to
  * /dev/input/event* (usually membership in the 'input' group).
  *
- * The devices are opened when an interactive mode starts rather than when the
- * button is pressed, since opening them can take a while and keys pressed in
- * the meantime would be lost. They aren't read while idle;
- * when a button is pressed, events up to the wayland key event which
- * triggered it are discarded, by timestamp, and everything after it is taken
- * from evdev instead.
+ * Opening the devices can take a while, so they are opened in a background
+ * thread as soon as an interactive mode starts, and kept open. They aren't
+ * read while idle. When a button is pressed, the wayland key event which
+ * triggered it marks the hand-off (by timestamp): later keys are taken from
+ * evdev, and wayland events after it are ignored. If the devices are still
+ * being opened at that point, we wait for them, and the hand-off happens
+ * when they are ready instead, so keys pressed meanwhile still arrive over
+ * wayland.
  */
 
 #define MAX_EVDEV_DEVICES 32
 
+/* Written by the opener thread, only read after evdev_wait(). */
 static int evdev_fds[MAX_EVDEV_DEVICES];
 static size_t nr_evdev_fds;
 static int evdev_nr_denied;
+
 static int evdev_initialized;
+static int evdev_ready;
+static pthread_t evdev_thread;
 
 static int evdev_active;
 static int evdev_stop_pending;
@@ -127,13 +134,37 @@ static uint32_t now_ms()
 	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
 }
 
+static void *evdev_open_thread(void *arg)
+{
+	nr_evdev_fds = evdev_open_keyboards(evdev_fds, MAX_EVDEV_DEVICES, &evdev_nr_denied);
+	return NULL;
+}
+
+/* Start opening the devices in the background (once). */
 static void init_evdev()
 {
 	if (evdev_initialized)
 		return;
 
-	nr_evdev_fds = evdev_open_keyboards(evdev_fds, MAX_EVDEV_DEVICES, &evdev_nr_denied);
 	evdev_initialized = 1;
+
+	if (pthread_create(&evdev_thread, NULL, evdev_open_thread, NULL) != 0) {
+		evdev_open_thread(NULL);
+		evdev_ready = 1;
+	}
+}
+
+/* Wait for the devices to be opened. Returns 1 if we had to wait. */
+static int evdev_wait()
+{
+	init_evdev();
+
+	if (evdev_ready)
+		return 0;
+
+	pthread_join(evdev_thread, NULL);
+	evdev_ready = 1;
+	return 1;
 }
 
 static void evdev_deactivate()
@@ -144,10 +175,16 @@ static void evdev_deactivate()
 	memset(evdev_down, 0, sizeof evdev_down);
 }
 
+/* Whether a key event happened after the hand-off to evdev. */
+static int after_cutoff(uint32_t time)
+{
+	return (int32_t)(time - evdev_cutoff) > 0;
+}
+
 static void queue_evdev_key(uint8_t code, uint8_t pressed, uint32_t time)
 {
-	/* Already seen over wayland (or from before the button was pressed). */
-	if ((int32_t)(time - evdev_cutoff) <= 0)
+	/* Before the hand-off: handled over wayland. */
+	if (!after_cutoff(time))
 		return;
 
 	if (pressed && !evdev_down[code])
@@ -177,13 +214,15 @@ void way_evdev_start()
 {
 	static int warned = 0;
 	uint32_t now = now_ms();
+	int waited;
+	size_t i, n;
 
 	if (evdev_active) {
 		evdev_stop_pending = 0;
 		return;
 	}
 
-	init_evdev();
+	waited = evdev_wait();
 
 	if (!nr_evdev_fds) {
 		if (!warned) {
@@ -199,15 +238,26 @@ void way_evdev_start()
 	/*
 	 * Take everything after the key which triggered the button press from
 	 * evdev. Fall back to the current time if there is no such key or its
-	 * timestamp isn't comparable (e.g. a virtual keyboard).
+	 * timestamp isn't comparable (e.g. a virtual keyboard), or if we had to
+	 * wait for the devices (keys pressed while waiting aren't in evdev, they
+	 * arrive over wayland).
 	 */
-	if (last_event_time_valid && (uint32_t)(now - last_event_time) < 5000)
+	if (waited)
+		evdev_cutoff = now_ms();
+	else if (last_event_time_valid && (uint32_t)(now - last_event_time) < 5000)
 		evdev_cutoff = last_event_time;
 	else
 		evdev_cutoff = now;
 
-	/* Anything still queued happened after the cutoff, evdev has it too. */
-	input_queue_sz = 0;
+	/* Drop queued wayland events which evdev will deliver again. */
+	for (i = 0, n = 0; i < input_queue_sz; i++) {
+		if (after_cutoff(input_queue_time[i]))
+			continue;
+		input_queue[n] = input_queue[i];
+		input_queue_time[n] = input_queue_time[i];
+		n++;
+	}
+	input_queue_sz = n;
 
 	evdev_active = 1;
 	evdev_read_all();
@@ -228,8 +278,8 @@ static void handle_key(void *data,
 		       uint32_t serial,
 		       uint32_t time, uint32_t code, uint32_t state)
 {
-	/* Keys are being read from evdev (see above). */
-	if (evdev_active)
+	/* Keys after the hand-off are read from evdev (see above). */
+	if (evdev_active && after_cutoff(time))
 		return;
 
 	queue_key(code, state, time);

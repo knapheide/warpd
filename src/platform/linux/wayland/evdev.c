@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <time.h>
@@ -35,6 +36,38 @@ static int is_keyboard(int fd)
 	return test_bit(KEY_A, keybits) && test_bit(KEY_ESC, keybits);
 }
 
+/*
+ * Check the key capabilities exported in sysfs, so that devices which aren't
+ * keyboards don't have to be opened (opening some devices is slow). Returns
+ * -1 if the information isn't available.
+ */
+static int sysfs_is_keyboard(const char *name)
+{
+	char path[300];
+	char buf[1024];
+	char *last;
+	unsigned long bits;
+	FILE *fh;
+
+	snprintf(path, sizeof path, "/sys/class/input/%s/device/capabilities/key", name);
+	if (!(fh = fopen(path, "r")))
+		return -1;
+
+	if (!fgets(buf, sizeof buf, fh)) {
+		fclose(fh);
+		return -1;
+	}
+	fclose(fh);
+
+	/* Space separated hex words, most significant first. */
+	buf[strcspn(buf, "\n")] = 0;
+	last = strrchr(buf, ' ');
+	last = last ? last + 1 : buf;
+	bits = strtoul(last, NULL, 16);
+
+	return (bits & (1UL << KEY_A)) && (bits & (1UL << KEY_ESC));
+}
+
 size_t evdev_open_keyboards(int *fds, size_t max, int *nr_denied)
 {
 	size_t n = 0;
@@ -51,6 +84,9 @@ size_t evdev_open_keyboards(int *fds, size_t max, int *nr_denied)
 		int fd;
 
 		if (strncmp(ent->d_name, "event", 5))
+			continue;
+
+		if (sysfs_is_keyboard(ent->d_name) == 0)
 			continue;
 
 		snprintf(path, sizeof path, "/dev/input/%s", ent->d_name);
