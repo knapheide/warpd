@@ -12,3 +12,5 @@ dist/
 *.obj
 *.exe
 /result
+tests/wayland/build/
+tests/wayland/firefox-shots/

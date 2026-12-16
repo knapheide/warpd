@@ -34,3 +34,8 @@ endif
 
 man:
 	scdoc < warpd.1.md | gzip > files/warpd.1.gz
+
+test-wayland: all
+	tests/wayland/run.sh
+
+.PHONY: man test-wayland
