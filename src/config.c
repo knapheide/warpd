@@ -33,7 +33,7 @@ static struct {
 	{ "decelerator", "d", "Decrease the speed of the pointer while held.", OPT_KEY },
 	{ "buttons", "m , .",  "A space separated list of mouse buttons (2 is middle click).", OPT_BUTTON },
 	{ "drag_button", "1", "The mouse buttton used for dragging.", OPT_INT },
-	{ "oneshot_buttons", "n - /", "Oneshot mouse buttons (deactivate on click).", OPT_BUTTON },
+	{ "oneshot_buttons", "n - /", "Oneshot mouse buttons (deactivate on click). The third (right) button deactivates before clicking, like a physical click (for context menus).", OPT_BUTTON },
 
 	{ "print", "p", "Print the current mouse coordinates to stdout (useful for scripts).", OPT_KEY },
 	{ "history", ";", "Activate hint history mode while in normal mode.", OPT_KEY },

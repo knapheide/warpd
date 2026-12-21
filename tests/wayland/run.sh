@@ -219,6 +219,38 @@ test_click_after_start()
 	done
 }
 
+# The oneshot right button opens context menus: warpd releases the keyboard
+# before it clicks, so the menu opens in a window which has keyboard focus,
+# like after a physical click, and isn't disturbed by warpd exiting
+# afterwards. (Vivaldi on sway closed its menu when warpd exited after the
+# click.)
+test_oneshot_right_click_releases_keyboard_first()
+{
+	warpd_move 400 300
+	warpd_start
+	keys slash
+	check "warpd exits" warpd_exited
+	sleep 0.5
+
+	check "keyboard focus back before the click" eq \
+		"$(grep -E '^(keyboard (enter|leave)|button 273 1)' "$T/client.log" |
+			grep -B1 '^button 273 1' | head -1)" "keyboard enter"
+	check "menu opened" eq "$(client_count '^popup configure')" 1
+	check "menu still open" eq "$(client_count '^popup done')" 0
+	check "one press, one release" eq "$(warpd_buttons)" "1 0"
+}
+
+# The other oneshot buttons still wait for a second click.
+test_oneshot_left_double_click()
+{
+	warpd_move 50 50
+	warpd_start
+	keys gap:0.1 n n
+	check "warpd exits" warpd_exited
+
+	check "two clicks" eq "$(warpd_buttons)" "1 0 1 0"
+}
+
 # Without readable keyboards warpd warns. (The drag then can't be ended from
 # the keyboard: a known limitation.)
 test_warning_without_keyboard()

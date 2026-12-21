@@ -63,6 +63,8 @@ struct input_event *normal_mode(struct input_event *start_ev, int oneshot)
 	 */
 	static int dragging = 0;
 	int show_cursor = !system_cursor;
+	/* Button to click once the keyboard has been released, see below. */
+	int click_on_exit = 0;
 
 	int n = sscanf(blink_interval, "%d %d", &on_time, &off_time);
 	assert(n > 0);
@@ -230,6 +232,23 @@ struct input_event *normal_mode(struct input_event *start_ev, int oneshot)
 				platform->mouse_click(btn);
 			} else if ((btn = config_input_match(ev, "oneshot_buttons"))) {
 				hist_add(mx, my);
+
+				/*
+				 * Right clicks usually open a context menu. Clicked
+				 * while warpd holds the keyboard, the menu opens in a
+				 * window without keyboard focus, which only gets it
+				 * back when warpd exits, with the menu open. Some
+				 * applications close the menu then (e.g. Vivaldi on
+				 * sway). Release the keyboard first, so that the click
+				 * is like a physical one. This forgoes waiting for a
+				 * second click, which is of no use for the right
+				 * button anyway.
+				 */
+				if (btn == 3) {
+					click_on_exit = btn;
+					goto exit;
+				}
+
 				platform->mouse_click(btn);
 
 				const int timeout = config_get_int("oneshot_timeout");
@@ -262,5 +281,9 @@ exit:
 	platform->input_ungrab_keyboard();
 
 	platform->commit();
+
+	if (click_on_exit)
+		platform->mouse_click(click_on_exit);
+
 	return ev;
 }

@@ -1,7 +1,8 @@
 /*
  * Test client: a toplevel window which, like a browser's tab strip, starts a
  * drag-and-drop session (wl_data_device.start_drag) when the left button is
- * pressed on it, and accepts drops onto itself.
+ * pressed on it, and accepts drops onto itself. Like a browser's context menu,
+ * it opens a popup with an explicit grab when the right button is pressed.
  *
  * Everything relevant is logged to stderr, one event per line, for the test
  * scripts to check.
@@ -16,6 +17,7 @@
 #include "xdg-shell.h"
 
 #define BTN_LEFT 272
+#define BTN_RIGHT 273
 
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
@@ -23,10 +25,14 @@ static struct wl_seat *seat;
 static struct wl_data_device_manager *ddm;
 static struct xdg_wm_base *wm;
 static struct wl_surface *surface;
+static struct xdg_surface *xdg_surface;
 static struct wl_data_device *data_device;
 static struct wl_data_offer *current_offer;
 static struct wl_buffer *buffer;
+static struct wl_buffer *popup_buffer;
 static const int width = 800, height = 600;
+static const int popup_size = 100;
+static int pointer_x, pointer_y;
 
 static void noop() {}
 
@@ -118,12 +124,83 @@ static const struct wl_data_device_listener dd_listener = {
 	.selection = noop,
 };
 
+/* Context menu */
+
+static struct wl_surface *popup_surface;
+static struct xdg_surface *popup_xdg_surface;
+static struct xdg_popup *popup;
+
+static void popup_destroy()
+{
+	xdg_popup_destroy(popup);
+	xdg_surface_destroy(popup_xdg_surface);
+	wl_surface_destroy(popup_surface);
+	popup = NULL;
+}
+
+static void popup_surface_configure(void *data, struct xdg_surface *xs, uint32_t serial)
+{
+	xdg_surface_ack_configure(xs, serial);
+	wl_surface_attach(popup_surface, popup_buffer, 0, 0);
+	wl_surface_commit(popup_surface);
+	fprintf(stderr, "popup configure\n");
+}
+
+static const struct xdg_surface_listener popup_surface_listener = {
+	.configure = popup_surface_configure,
+};
+
+static void popup_done(void *data, struct xdg_popup *p)
+{
+	fprintf(stderr, "popup done\n");
+	popup_destroy();
+}
+
+static const struct xdg_popup_listener popup_listener = {
+	.configure = noop,
+	.popup_done = popup_done,
+};
+
+static void popup_open(uint32_t serial)
+{
+	struct xdg_positioner *pos;
+
+	if (popup)
+		popup_destroy();
+
+	pos = xdg_wm_base_create_positioner(wm);
+	xdg_positioner_set_size(pos, popup_size, popup_size);
+	xdg_positioner_set_anchor_rect(pos, pointer_x, pointer_y, 1, 1);
+	xdg_positioner_set_anchor(pos, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT);
+	xdg_positioner_set_gravity(pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+
+	popup_surface = wl_compositor_create_surface(compositor);
+	popup_xdg_surface = xdg_wm_base_get_xdg_surface(wm, popup_surface);
+	xdg_surface_add_listener(popup_xdg_surface, &popup_surface_listener, NULL);
+	popup = xdg_surface_get_popup(popup_xdg_surface, xdg_surface, pos);
+	xdg_popup_add_listener(popup, &popup_listener, NULL);
+	xdg_popup_grab(popup, seat, serial);
+	wl_surface_commit(popup_surface);
+	xdg_positioner_destroy(pos);
+
+	fprintf(stderr, "popup open\n");
+}
+
 /* Pointer */
 
 static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
 			  struct wl_surface *s, wl_fixed_t x, wl_fixed_t y)
 {
-	fprintf(stderr, "pointer enter %d %d\n", wl_fixed_to_int(x), wl_fixed_to_int(y));
+	pointer_x = wl_fixed_to_int(x);
+	pointer_y = wl_fixed_to_int(y);
+	fprintf(stderr, "pointer enter %d %d\n", pointer_x, pointer_y);
+}
+
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
+			   wl_fixed_t x, wl_fixed_t y)
+{
+	pointer_x = wl_fixed_to_int(x);
+	pointer_y = wl_fixed_to_int(y);
 }
 
 static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial,
@@ -140,12 +217,15 @@ static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial,
 		wl_data_device_start_drag(data_device, src, surface, NULL, serial);
 		fprintf(stderr, "start_drag\n");
 	}
+
+	if (button == BTN_RIGHT && state == WL_POINTER_BUTTON_STATE_PRESSED)
+		popup_open(serial);
 }
 
 static const struct wl_pointer_listener pointer_listener = {
 	.enter = pointer_enter,
 	.leave = noop,
-	.motion = noop,
+	.motion = pointer_motion,
 	.button = pointer_button,
 	.axis = noop,
 	.frame = noop,
@@ -227,7 +307,6 @@ int main()
 {
 	struct wl_display *dpy;
 	struct wl_shm_pool *pool;
-	struct xdg_surface *xs;
 	struct xdg_toplevel *toplevel;
 	uint32_t *pixels;
 	int fd, i;
@@ -253,21 +332,25 @@ int main()
 	data_device = wl_data_device_manager_get_data_device(ddm, seat);
 	wl_data_device_add_listener(data_device, &dd_listener, NULL);
 
+	/* The popup's buffer follows the window's in the same pool. */
 	fd = memfd_create("buffer", 0);
-	if (fd < 0 || ftruncate(fd, width * height * 4) < 0) {
+	if (fd < 0 || ftruncate(fd, (width * height + popup_size * popup_size) * 4) < 0) {
 		perror("buffer");
 		return 1;
 	}
-	pixels = mmap(NULL, width * height * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-	for (i = 0; i < width * height; i++)
+	pixels = mmap(NULL, (width * height + popup_size * popup_size) * 4,
+		      PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	for (i = 0; i < width * height + popup_size * popup_size; i++)
 		pixels[i] = 0xff336699;
-	pool = wl_shm_create_pool(shm, fd, width * height * 4);
+	pool = wl_shm_create_pool(shm, fd, (width * height + popup_size * popup_size) * 4);
 	buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_ARGB8888);
+	popup_buffer = wl_shm_pool_create_buffer(pool, width * height * 4, popup_size, popup_size,
+						 popup_size * 4, WL_SHM_FORMAT_ARGB8888);
 
 	surface = wl_compositor_create_surface(compositor);
-	xs = xdg_wm_base_get_xdg_surface(wm, surface);
-	xdg_surface_add_listener(xs, &xdg_surface_listener, NULL);
-	toplevel = xdg_surface_get_toplevel(xs);
+	xdg_surface = xdg_wm_base_get_xdg_surface(wm, surface);
+	xdg_surface_add_listener(xdg_surface, &xdg_surface_listener, NULL);
+	toplevel = xdg_surface_get_toplevel(xdg_surface);
 	xdg_toplevel_set_title(toplevel, "dragclient");
 	wl_surface_commit(surface);
 

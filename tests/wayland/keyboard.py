@@ -28,7 +28,7 @@ import time
 
 CODES = {
     'esc': 1, 'u': 22, 'g': 34, 'h': 35, 'j': 36, 'k': 37, 'l': 38,
-    'c': 46, 'v': 47, 'm': 50,
+    'c': 46, 'v': 47, 'n': 49, 'm': 50, 'period': 52, 'slash': 53,
 }
 
 EVENT = struct.Struct('llHHi')  # struct input_event on 64-bit Linux
