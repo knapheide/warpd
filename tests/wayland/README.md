@@ -8,7 +8,9 @@ show.
 They cover dragging with warpd's drag mode while the application under the
 pointer runs a drag-and-drop session (as browsers do when dragging tabs):
 keys must keep reaching warpd, the drag must follow the pointer and be
-droppable, and the session must stay usable afterwards.
+droppable, and the session must stay usable afterwards. They also cover
+oneshot clicks, e.g. that a right click opening a context menu happens after
+warpd has released the keyboard.
 
 ## Running
 
@@ -49,8 +51,9 @@ With grim installed it saves screenshots of the tab strip to
 ## How it works
 
 - `dragclient.c`: a window which starts a drag-and-drop session when the left
-  button is pressed on it, like a browser's tab strip, and accepts drops. It
-  logs pointer, keyboard and drag events.
+  button is pressed on it, like a browser's tab strip, and accepts drops. A
+  right button press opens a popup with a grab, like a context menu. It logs
+  pointer, keyboard, drag and popup events.
 - `seat.c`: a virtual keyboard and pointer, so the headless seat has both, and
   the way tests send input through the compositor (commands on a FIFO).
 - `keyboard.py`: plays a physical keyboard. Each key goes to the compositor
